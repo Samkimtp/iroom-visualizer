@@ -4,29 +4,35 @@
   <meta charset="UTF-8">
   <title>iROOM Live Storm Visualizer</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Firebase SDK (실시간 데이터베이스) -->
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
   <style>
     body { background-color: #05070a; color: white; font-family: sans-serif; }
     canvas { background: #020617; border-radius: 1.5rem; border: 1px solid rgba(255,255,255,0.1); }
   </style>
 </head>
-<body class="flex flex-col items-center justify-center min-h-screen p-4" onload="autoStart()">
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
 
   <!-- 상단 컨트롤 바 -->
-  <div class="w-full max-w-6xl bg-slate-900 p-4 rounded-2xl mb-4 border border-slate-800 flex justify-between items-center">
+  <div class="w-full max-w-6xl bg-slate-900 p-4 rounded-2xl mb-4 border border-slate-800 flex flex-wrap justify-between items-center gap-4">
     <div>
       <h1 class="text-xl font-black text-blue-500 italic tracking-wider">iROOM LIVE STORM VISUALIZER</h1>
-      <p class="text-xs text-slate-400 mt-0.5">GitHub Pages 자동 동기화 폭풍 시각화</p>
+      <p class="text-xs text-slate-400 mt-0.5">실시간 폭풍 시각화 양방향 공유</p>
     </div>
 
-    <div class="flex gap-3 items-center">
-      <label for="roleSelect" class="text-xs text-slate-400">내 기기 역할:</label>
+    <!-- 상태 표시 및 시작 버튼 -->
+    <div class="flex items-center gap-3">
+      <div class="flex items-center gap-2 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800">
+        <div id="statusDot" class="w-2.5 h-2.5 rounded-full bg-red-500"></div>
+        <span id="statusText" class="text-xs text-slate-300">정지됨</span>
+      </div>
+
       <select id="roleSelect" onchange="switchRole()" class="bg-slate-800 text-xs font-bold px-3 py-2 rounded-xl border border-slate-700 text-blue-400">
-        <option value="teacher">👨‍🏫 선생님 기기</option>
-        <option value="student">🎺 학생 기기</option>
+        <option value="teacher">👨‍🏫 선생님 기기 (A)</option>
+        <option value="student">🎺 학생 기기 (B)</option>
       </select>
+
+      <button id="startBtn" onclick="toggleStart()" class="bg-blue-600 hover:bg-blue-500 text-white font-bold px-4 py-2 rounded-xl text-xs transition">
+        ▶ 측정 및 라이브 공유 시작
+      </button>
     </div>
   </div>
 
@@ -62,20 +68,14 @@
   </div>
 
 <script>
-  // 공용 실시간 DB 데모 설정 (별도 회원가입 없이 바로 작동)
-  const firebaseConfig = {
-    databaseURL: "https://iroom-visualizer-default-rtdb.asia-southeast1.firebasedatabase.app/"
-  };
-  
-  let db;
-  try {
-    firebase.initializeApp(firebaseConfig);
-    db = firebase.database();
-  } catch(e) {}
+  // 생성하신 전용 Firebase 주소 연동
+  const DB_URL = "https://iroom-proto-default-rtdb.asia-southeast1.firebasedatabase.app/iroom";
 
   let audioCtx, analyser, micStream;
+  let isRunning = false;
   let role = 'teacher';
-  
+  let syncTimer = null;
+
   const notes = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
   let stateTeacher = { vol: 0, note: "--", cents: 0, color: "hsl(210, 100%, 50%)" };
@@ -85,34 +85,12 @@
     role = document.getElementById('roleSelect').value;
   }
 
-  async function autoStart() {
-    await initAudio();
-    
-    // 상대방 데이터 실시간 수신 감지
-    if (db) {
-      db.ref('iroom/teacher').on('value', snapshot => {
-        const val = snapshot.val();
-        if (val && role === 'student') {
-          stateTeacher = val;
-          updateUI('Teacher', stateTeacher);
-        }
-      });
-
-      db.ref('iroom/student').on('value', snapshot => {
-        const val = snapshot.val();
-        if (val && role === 'teacher') {
-          stateStudent = val;
-          updateUI('Student', stateStudent);
-        }
-      });
+  async function toggleStart() {
+    if (isRunning) {
+      stop();
+      return;
     }
-
-    // 데이터 전송 타이머 (0.05초마다 초고속 동기화)
-    setInterval(sendMyData, 50);
-    requestAnimationFrame(renderLoop);
-  }
-
-  async function initAudio() {
+    
     try {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -120,13 +98,35 @@
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
       source.connect(analyser);
-    } catch(err) {
-      console.warn("마이크 접근 필요: ", err);
+
+      isRunning = true;
+      document.getElementById('startBtn').innerText = "⏹ 중지";
+      document.getElementById('startBtn').className = "bg-red-600 hover:bg-red-500 text-white font-bold px-4 py-2 rounded-xl text-xs transition";
+      document.getElementById('statusDot').className = "w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping";
+      document.getElementById('statusText').innerText = "라이브 송수신 중";
+
+      // 0.08초(80ms) 주기로 내 데이터 전송 및 상대방 데이터 읽어오기
+      syncTimer = setInterval(syncAudioData, 80);
+      requestAnimationFrame(renderLoop);
+
+    } catch (err) {
+      alert("마이크 접근 권한이 허용되어야 동작합니다: " + err.message);
     }
   }
 
-  function sendMyData() {
-    if (!analyser || !db) return;
+  function stop() {
+    isRunning = false;
+    if (syncTimer) clearInterval(syncTimer);
+    if (micStream) micStream.getTracks().forEach(track => track.stop());
+    
+    document.getElementById('startBtn').innerText = "▶ 측정 및 라이브 공유 시작";
+    document.getElementById('startBtn').className = "bg-blue-600 hover:bg-blue-500 text-white font-bold px-4 py-2 rounded-xl text-xs transition";
+    document.getElementById('statusDot').className = "w-2.5 h-2.5 rounded-full bg-red-500";
+    document.getElementById('statusText').innerText = "정지됨";
+  }
+
+  async function syncAudioData() {
+    if (!analyser || !isRunning) return;
 
     let freqArray = new Uint8Array(analyser.frequencyBinCount);
     analyser.getByteFrequencyData(freqArray);
@@ -143,8 +143,30 @@
     processPitch(timeBuffer, myState);
     updateUI(role === 'teacher' ? 'Teacher' : 'Student', myState);
 
-    // 내 데이터를 실시간 DB에 업데이트
-    db.ref('iroom/' + role).set(myState);
+    // 내 데이터를 파이어베이스로 전송 (PUT)
+    try {
+      fetch(`${DB_URL}/${role}.json`, {
+        method: 'PUT',
+        body: JSON.stringify(myState)
+      });
+    } catch(e) {}
+
+    // 상대방 데이터를 파이어베이스에서 읽어오기 (GET)
+    let targetRole = (role === 'teacher') ? 'student' : 'teacher';
+    try {
+      let res = await fetch(`${DB_URL}/${targetRole}.json`);
+      let opponentData = await res.json();
+      
+      if (opponentData && opponentData.vol !== undefined) {
+        if (role === 'teacher') {
+          stateStudent = opponentData;
+          updateUI('Student', stateStudent);
+        } else {
+          stateTeacher = opponentData;
+          updateUI('Teacher', stateTeacher);
+        }
+      }
+    } catch(e) {}
   }
 
   function processPitch(buffer, targetState) {
@@ -188,6 +210,7 @@
   }
 
   function renderLoop() {
+    if (!isRunning) return;
     drawStormCanvas('canvasTeacher', stateTeacher);
     drawStormCanvas('canvasStudent', stateStudent);
     requestAnimationFrame(renderLoop);
