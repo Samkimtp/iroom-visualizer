@@ -2,29 +2,36 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <title>iROOM Dual Live Visualizer</title>
+  <title>iROOM Storm Visualizer</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
   <style>
     body { background-color: #05070a; color: white; font-family: sans-serif; }
-    canvas { background: #020617; border-radius: 1rem; border: 1px solid rgba(255,255,255,0.1); }
+    canvas { background: #020617; border-radius: 1.5rem; border: 1px solid rgba(255,255,255,0.1); }
   </style>
 </head>
 <body class="flex flex-col items-center justify-center min-h-screen p-4">
 
   <!-- 상단 컨트롤 바 -->
-  <div class="w-full max-w-6xl bg-slate-900 p-4 rounded-2xl mb-4 border border-slate-800 flex justify-between items-center">
+  <div class="w-full max-w-6xl bg-slate-900 p-4 rounded-2xl mb-4 border border-slate-800 flex flex-wrap justify-between items-center gap-4">
     <div>
-      <h1 class="text-lg font-black text-blue-500 italic">iROOM DUAL VISUALIZER</h1>
-      <p class="text-xs text-slate-400">선생님 vs 학생 실시간 연주 비교 모드</p>
+      <h1 class="text-xl font-black text-blue-500 italic tracking-wider">iROOM STORM VISUALIZER</h1>
+      <p class="text-xs text-slate-400 mt-0.5">선생님 vs 학생 실시간 폭풍 시각화 비교</p>
     </div>
+
+    <!-- 연결 상태 표시 -->
+    <div class="flex items-center gap-2 bg-slate-950 px-4 py-2 rounded-xl border border-slate-800">
+      <div id="statusDot" class="w-3 h-3 rounded-full bg-red-500 animate-pulse"></div>
+      <span id="statusText" class="text-xs font-bold text-slate-300">🔴 연결 대기중</span>
+    </div>
+
     <div class="flex gap-3 items-center">
       <select id="roleSelect" onchange="switchRole()" class="bg-slate-800 text-xs font-bold px-3 py-2 rounded-xl border border-slate-700">
-        <option value="teacher">선생님 기기 (송신/수신)</option>
-        <option value="student">학생 기기 (송신/수신)</option>
+        <option value="teacher">👨‍🏫 선생님 기기</option>
+        <option value="student">🎺 학생 기기</option>
       </select>
       <button id="startBtn" onclick="toggleAudio()" class="bg-blue-600 hover:bg-blue-500 text-white font-bold px-4 py-2 rounded-xl text-xs transition">
-        마이크 연결 및 방송 시작
+        마이크 및 실시간 방송 시작
       </button>
     </div>
   </div>
@@ -34,28 +41,28 @@
     
     <!-- 왼쪽: 선생님 영역 -->
     <div class="bg-slate-900/60 p-4 rounded-3xl border border-blue-500/20 flex flex-col items-center relative">
-      <div class="w-full flex justify-between items-center mb-2 px-2">
-        <span class="text-sm font-bold text-blue-400">👨‍🏫 TEACHER (선생님)</span>
+      <div class="w-full flex justify-between items-center mb-3 px-2">
+        <span class="text-sm font-bold text-blue-400 tracking-wider">👨‍🏫 TEACHER (선생님)</span>
         <div class="flex items-center gap-2">
           <div id="tunerDotTeacher" class="w-3 h-3 rounded-full bg-slate-600 transition-colors"></div>
-          <span id="noteTeacher" class="text-lg font-black">--</span>
+          <span id="noteTeacher" class="text-xl font-black">--</span>
           <span id="centsTeacher" class="text-xs text-slate-400">0 Cents</span>
         </div>
       </div>
-      <canvas id="canvasTeacher" width="500" height="300" class="w-full shadow-lg"></canvas>
+      <canvas id="canvasTeacher" width="500" height="320" class="w-full shadow-2xl"></canvas>
     </div>
 
     <!-- 오른쪽: 학생 영역 -->
     <div class="bg-slate-900/60 p-4 rounded-3xl border border-emerald-500/20 flex flex-col items-center relative">
-      <div class="w-full flex justify-between items-center mb-2 px-2">
-        <span class="text-sm font-bold text-emerald-400">🎺 STUDENT (학생)</span>
+      <div class="w-full flex justify-between items-center mb-3 px-2">
+        <span class="text-sm font-bold text-emerald-400 tracking-wider">🎺 STUDENT (학생)</span>
         <div class="flex items-center gap-2">
           <div id="tunerDotStudent" class="w-3 h-3 rounded-full bg-slate-600 transition-colors"></div>
-          <span id="noteStudent" class="text-lg font-black">--</span>
+          <span id="noteStudent" class="text-xl font-black">--</span>
           <span id="centsStudent" class="text-xs text-slate-400">0 Cents</span>
         </div>
       </div>
-      <canvas id="canvasStudent" width="500" height="300" class="w-full shadow-lg"></canvas>
+      <canvas id="canvasStudent" width="500" height="320" class="w-full shadow-2xl"></canvas>
     </div>
 
   </div>
@@ -65,12 +72,25 @@
   let isRunning = false;
   let role = 'teacher';
   let peer, conn;
+  let sendInterval = null;
   
   const notes = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-  // 각 세션 상태 데이터
-  let stateTeacher = { freq: new Uint8Array(32), note: "--", cents: 0, color: "hsl(210, 100%, 50%)" };
-  let stateStudent = { freq: new Uint8Array(32), note: "--", cents: 0, color: "hsl(150, 100%, 50%)" };
+  // 데이터 상태 (음량/피치/색상)
+  let stateTeacher = { vol: 0, note: "--", cents: 0, color: "hsl(210, 100%, 50%)" };
+  let stateStudent = { vol: 0, note: "--", cents: 0, color: "hsl(150, 100%, 50%)" };
+
+  function setStatus(connected, msg) {
+    const dot = document.getElementById('statusDot');
+    const txt = document.getElementById('statusText');
+    if(connected) {
+      dot.className = "w-3 h-3 rounded-full bg-emerald-500 animate-ping";
+      txt.innerText = "🟢 " + msg;
+    } else {
+      dot.className = "w-3 h-3 rounded-full bg-red-500 animate-pulse";
+      txt.innerText = "🔴 " + msg;
+    }
+  }
 
   function switchRole() {
     role = document.getElementById('roleSelect').value;
@@ -79,27 +99,46 @@
 
   function initPeer() {
     if(peer) return;
+    setStatus(false, "신호 서버 연결 중...");
+
     if(role === 'teacher') {
-      peer = new Peer('iroom-dual-room');
+      // 선생님은 방 리더 (고정 ID)
+      peer = new Peer('iroom-storm-room-v1');
+      peer.on('open', () => setStatus(false, "선생님 방 생성됨 (학생 접속 대기)"));
       peer.on('connection', c => {
         conn = c;
-        conn.on('data', data => {
-          // 선생님 기기에서 학생 데이터를 수신했을 때
-          stateStudent = data;
-          updateUI('Student', stateStudent);
-        });
+        setupConnection();
+      });
+      peer.on('error', err => {
+        if(err.type === 'unavailable-id') {
+          alert("이미 선생님 기기가 접속되어 있거나 방이 개설되어 있습니다.");
+        }
       });
     } else {
+      // 학생은 무작위 ID 생성 후 선생님 방으로 접속
       peer = new Peer();
       peer.on('open', () => {
-        conn = peer.connect('iroom-dual-room');
-        conn.on('data', data => {
-          // 학생 기기에서 선생님 데이터를 수신했을 때
-          stateTeacher = data;
-          updateUI('Teacher', stateTeacher);
-        });
+        setStatus(false, "선생님 기기로 연결 시도 중...");
+        conn = peer.connect('iroom-storm-room-v1', { reliable: true });
+        setupConnection();
       });
     }
+  }
+
+  function setupConnection() {
+    conn.on('open', () => {
+      setStatus(true, "상대방과 실시간 연결 완료!");
+    });
+    conn.on('data', data => {
+      if(role === 'teacher') {
+        stateStudent = data;
+        updateUI('Student', stateStudent);
+      } else {
+        stateTeacher = data;
+        updateUI('Teacher', stateTeacher);
+      }
+    });
+    conn.on('close', () => setStatus(false, "연결 끊어짐"));
   }
 
   async function toggleAudio() {
@@ -109,13 +148,18 @@
 
     initPeer();
     await initAudio();
+    
+    // 데이터 전송 타이머 (50ms = 초당 20회 안정화 전송)
+    sendInterval = setInterval(sendDataLoop, 50);
     requestAnimationFrame(renderLoop);
   }
 
   function stopAudio() {
     isRunning = false;
+    if(sendInterval) clearInterval(sendInterval);
     if(micStream) micStream.getTracks().forEach(track => track.stop());
-    document.getElementById('startBtn').innerText = "마이크 연결 및 방송 시작";
+    document.getElementById('startBtn').innerText = "마이크 및 실시간 방송 시작";
+    setStatus(false, "연결 중단됨");
   }
 
   async function initAudio() {
@@ -132,10 +176,40 @@
     }
   }
 
+  function sendDataLoop() {
+    if(!isRunning || !analyser) return;
+
+    let freqArray = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteFrequencyData(freqArray);
+    
+    // 평균 음량 계산 (Volume)
+    let sum = 0;
+    for(let i=0; i<100; i++) sum += freqArray[i];
+    let vol = sum / 100;
+
+    let timeBuffer = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(timeBuffer);
+
+    let myState = role === 'teacher' ? stateTeacher : stateStudent;
+    myState.vol = vol;
+    processPitch(timeBuffer, myState);
+
+    updateUI(role === 'teacher' ? 'Teacher' : 'Student', myState);
+
+    // 연결이 유효할 때만 데이터 송신
+    if(conn && conn.open) {
+      conn.send(myState);
+    }
+  }
+
   function processPitch(buffer, targetState) {
     let SIZE = buffer.length, rms = 0;
     for (let i=0; i<SIZE; i++) rms += buffer[i]*buffer[i];
-    if (Math.sqrt(rms/SIZE) < 0.02) return;
+    if (Math.sqrt(rms/SIZE) < 0.015) {
+      targetState.note = "--";
+      targetState.cents = 0;
+      return;
+    }
 
     let r1=0, r2=SIZE-1, thres=0.2;
     for (let i=0; i<SIZE/2; i++) if (Math.abs(buffer[i]) < thres) { r1=i; break; }
@@ -157,7 +231,7 @@
       targetState.cents = Math.floor(1200 * Math.log2(pitch / standardFreq));
 
       let absCents = Math.min(Math.abs(targetState.cents), 50);
-      let hue = 120 * (1 - (absCents / 50));
+      let hue = 120 * (1 - (absCents / 50)); // 튜닝 정확도에 따른 색상 변화 (녹색=정확, 빨강=오차)
       targetState.color = `hsl(${hue}, 100%, 50%)`;
     }
   }
@@ -171,53 +245,64 @@
   function renderLoop() {
     if(!isRunning) return;
 
-    let rawFreq = new Uint8Array(32);
-    if (analyser) {
-      let fullFreq = new Uint8Array(analyser.frequencyBinCount);
-      analyser.getByteFrequencyData(fullFreq);
-      for(let i=0; i<32; i++) rawFreq[i] = fullFreq[i*2];
-
-      let timeBuffer = new Float32Array(analyser.fftSize);
-      analyser.getFloatTimeDomainData(timeBuffer);
-
-      if (role === 'teacher') {
-        stateTeacher.freq = Array.from(rawFreq);
-        processPitch(timeBuffer, stateTeacher);
-        updateUI('Teacher', stateTeacher);
-        if(conn && conn.open) conn.send(stateTeacher);
-      } else {
-        stateStudent.freq = Array.from(rawFreq);
-        processPitch(timeBuffer, stateStudent);
-        updateUI('Student', stateStudent);
-        if(conn && conn.open) conn.send(stateStudent);
-      }
-    }
-
-    // 캔버스 그리기 (선생님 & 학생 모두)
-    drawCanvas('canvasTeacher', stateTeacher);
-    drawCanvas('canvasStudent', stateStudent);
+    // 두 화면 모두 폭풍속으로(Storm) 기하학 애니메이션 렌더링
+    drawStormCanvas('canvasTeacher', stateTeacher);
+    drawStormCanvas('canvasStudent', stateStudent);
 
     requestAnimationFrame(renderLoop);
   }
 
-  function drawCanvas(canvasId, state) {
+  // '폭풍속으로' 시각화 전용 렌더링 함수
+  function drawStormCanvas(canvasId, state) {
     const canvas = document.getElementById(canvasId);
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = 'rgba(2, 6, 23, 1)';
+
+    // 잔상 효과 (Storm 모드 핵심)
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.25)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const barWidth = (canvas.width / 32) - 2;
-    let x = 0;
-    const freq = state.freq || [];
+    let baseRadius = (state.vol / 255) * 120 + 20;
+    let mainColor = state.color || 'hsl(210, 100%, 50%)';
 
-    for (let i = 0; i < 32; i++) {
-      let barHeight = ((freq[i] || 0) / 255) * canvas.height;
-      ctx.fillStyle = state.color || 'hsl(210, 100%, 50%)';
-      ctx.shadowBlur = 6; 
-      ctx.shadowColor = state.color || 'hsl(210, 100%, 50%)';
-      ctx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
-      x += barWidth + 2;
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(Date.now() * 0.0025);
+
+    // 외곽 회전 다각형 (Storm Outer)
+    ctx.strokeStyle = mainColor;
+    ctx.lineWidth = 3;
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = mainColor;
+    
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      let angle = (i * Math.PI) / 4;
+      let dist = baseRadius + Math.sin(Date.now() * 0.01 + i) * 15;
+      let x = Math.cos(angle) * dist;
+      let y = Math.sin(angle) * dist;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
     }
+    ctx.closePath();
+    ctx.stroke();
+
+    // 내부 회전 다각형 (Storm Inner)
+    ctx.rotate(-Date.now() * 0.004);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      let angle = (i * Math.PI) / 3;
+      let dist = (baseRadius * 0.5) + Math.cos(Date.now() * 0.015 + i) * 8;
+      let x = Math.cos(angle) * dist;
+      let y = Math.sin(angle) * dist;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.restore();
   }
 </script>
 </body>
