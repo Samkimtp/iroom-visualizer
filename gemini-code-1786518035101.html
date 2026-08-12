@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>iROOM Live Visualizer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- P2P 통신 라이브러리 -->
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <style>
+    body { background-color: #05070a; color: white; font-family: sans-serif; }
+    canvas { background: #020617; border-radius: 1.5rem; border: 1px solid rgba(255,255,255,0.1); }
+  </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
+
+  <div class="w-full max-w-2xl bg-slate-900 p-6 rounded-3xl mb-4 border border-slate-800 flex justify-between items-center">
+    <div>
+      <h1 class="text-xl font-black text-blue-500 italic">iROOM LIVE VISUALIZER</h1>
+      <p class="text-xs text-slate-400 mt-1">GitHub Pages 프로토타입</p>
+    </div>
+    <div class="flex gap-2 items-center">
+      <select id="roleSelect" onchange="switchRole()" class="bg-slate-800 text-sm font-bold px-3 py-2 rounded-xl border border-slate-700">
+        <option value="student">학생 (송신)</option>
+        <option value="teacher">선생님 (수신)</option>
+      </select>
+      <button id="startBtn" onclick="toggleAudio()" class="bg-blue-600 hover:bg-blue-500 text-white font-bold px-4 py-2 rounded-xl text-sm transition">
+        방송 시작
+      </button>
+    </div>
+  </div>
+
+  <div class="relative w-full max-w-2xl">
+    <canvas id="visualCanvas" width="640" height="360" class="w-full shadow-2xl"></canvas>
+    
+    <div class="absolute top-4 left-4 bg-black/60 backdrop-blur px-4 py-2 rounded-2xl border border-white/10 flex items-center gap-3">
+      <div id="tunerDot" class="w-4 h-4 rounded-full bg-slate-600 transition-colors duration-200"></div>
+      <div>
+        <div id="noteText" class="text-lg font-black tracking-wider">--</div>
+        <div id="centsText" class="text-[10px] text-slate-400">Tuner Off</div>
+      </div>
+    </div>
+
+    <div class="absolute bottom-4 right-4 flex gap-2">
+      <button onclick="setMode('bars')" class="bg-slate-800/80 hover:bg-slate-700 text-xs px-3 py-1.5 rounded-lg border border-white/10">이퀄라이저 막대</button>
+      <button onclick="setMode('storm')" class="bg-slate-800/80 hover:bg-slate-700 text-xs px-3 py-1.5 rounded-lg border border-white/10">폭풍속으로</button>
+    </div>
+  </div>
+
+<script>
+  let audioCtx, analyser, micStream;
+  let isRunning = false;
+  let role = 'student';
+  let visMode = 'bars';
+  let studentInterval = null;
+  let peer, conn;
+  
+  let currentCents = 0;
+  let noteName = "--";
+  let targetColor = "hsl(210, 100%, 50%)";
+  const notes = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+  // P2P 연결 초기화 (고정 ID: iroom-live-room)
+  function initPeer() {
+    if(peer) return;
+    if(role === 'teacher') {
+      peer = new Peer('iroom-live-room');
+      peer.on('connection', c => {
+        conn = c;
+        conn.on('data', data => applyRemoteData(data));
+      });
+    } else {
+      peer = new Peer();
+    }
+  }
+
+  function setMode(mode) { visMode = mode; }
+
+  function switchRole() {
+    role = document.getElementById('roleSelect').value;
+    const btn = document.getElementById('startBtn');
+    btn.innerText = role === 'teacher' ? "수신 시작" : "방송 시작";
+    if(isRunning) stopAudio();
+  }
+
+  async function toggleAudio() {
+    if(isRunning) { stopAudio(); return; }
+    isRunning = true;
+    document.getElementById('startBtn').innerText = "중지";
+
+    initPeer();
+
+    if (role === 'student') {
+      conn = peer.connect('iroom-live-room');
+      await initStudentAudio();
+    }
+    requestAnimationFrame(renderLoop);
+  }
+
+  function stopAudio() {
+    isRunning = false;
+    if(studentInterval) clearInterval(studentInterval);
+    if(micStream) micStream.getTracks().forEach(track => track.stop());
+    document.getElementById('startBtn').innerText = role === 'student' ? "방송 시작" : "수신 시작";
+  }
+
+  async function initStudentAudio() {
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const source = audioCtx.createMediaStreamSource(micStream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+
+      studentInterval = setInterval(() => {
+        if(!isRunning || role !== 'student') return;
+        const freqData = new Uint8Array(analyser.frequencyBinCount);
+        analyser.getByteFrequencyData(freqData);
+        
+        const payload = {
+          low: Math.round(getAvg(freqData, 0, 10)),
+          mid: Math.round(getAvg(freqData, 11, 100)),
+          high: Math.round(getAvg(freqData, 101, 300)),
+          note: noteName,
+          cents: currentCents,
+          color: targetColor
+        };
+
+        if(conn && conn.open) conn.send(payload);
+      }, 100);
+    } catch(err) {
+      alert("마이크 접근 권한이 필요합니다: " + err.message);
+      stopAudio();
+    }
+  }
+
+  function applyRemoteData(data) {
+    noteName = data.note || "--";
+    currentCents = data.cents || 0;
+    targetColor = data.color || "hsl(210, 100%, 50%)";
+    window.remoteData = data;
+
+    document.getElementById('noteText').innerText = noteName;
+    document.getElementById('centsText').innerText = `${currentCents > 0 ? '+' : ''}${currentCents} Cents`;
+    document.getElementById('tunerDot').style.backgroundColor = targetColor;
+  }
+
+  function processPitch(buffer) {
+    let SIZE = buffer.length, rms = 0;
+    for (let i=0; i<SIZE; i++) rms += buffer[i]*buffer[i];
+    if (Math.sqrt(rms/SIZE) < 0.02) return;
+
+    let r1=0, r2=SIZE-1, thres=0.2;
+    for (let i=0; i<SIZE/2; i++) if (Math.abs(buffer[i]) < thres) { r1=i; break; }
+    for (let i=1; i<SIZE/2; i++) if (Math.abs(buffer[SIZE-i]) < thres) { r2=SIZE-i; break; }
+    
+    buffer = buffer.slice(r1,r2); SIZE = buffer.length;
+    let c = new Array(SIZE).fill(0);
+    for (let i=0; i<SIZE; i++) for (let j=0; j<SIZE-i; j++) c[i] += buffer[j]*buffer[j+i];
+
+    let d=0; while (c[d]>c[d+1]) d++;
+    let maxval=-1, maxpos=-1;
+    for (let i=d; i<SIZE; i++) if (c[i] > maxval) { maxval = c[i]; maxpos = i; }
+    
+    let pitch = audioCtx.sampleRate/maxpos;
+    if (pitch > 60 && pitch < 1000) {
+      let midi = Math.round(12 * (Math.log(pitch / 440) / Math.log(2)) + 69);
+      noteName = notes[midi % 12];
+      let standardFreq = 440 * Math.pow(2, (midi - 69) / 12);
+      currentCents = Math.floor(1200 * Math.log2(pitch / standardFreq));
+
+      let absCents = Math.min(Math.abs(currentCents), 50);
+      let hue = 120 * (1 - (absCents / 50));
+      targetColor = `hsl(${hue}, 100%, 50%)`;
+
+      document.getElementById('noteText').innerText = noteName;
+      document.getElementById('centsText').innerText = `${currentCents > 0 ? '+' : ''}${currentCents} Cents`;
+      document.getElementById('tunerDot').style.backgroundColor = targetColor;
+    }
+  }
+
+  function renderLoop() {
+    if(!isRunning) return;
+    const canvas = document.getElementById('visualCanvas');
+    const ctx = canvas.getContext('2d');
+    let freqArray = new Uint8Array(64);
+
+    if (role === 'student' && analyser) {
+      analyser.getByteFrequencyData(freqArray);
+      let timeBuffer = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(timeBuffer);
+      processPitch(timeBuffer);
+    } else if (role === 'teacher' && window.remoteData) {
+      const rd = window.remoteData;
+      for(let i=0; i<64; i++) {
+        if(i < 10) freqArray[i] = rd.low || 0;
+        else if(i < 35) freqArray[i] = rd.mid || 0;
+        else freqArray[i] = rd.high || 0;
+      }
+    }
+
+    ctx.fillStyle = visMode === 'storm' ? 'rgba(2, 6, 23, 0.25)' : 'rgba(2, 6, 23, 1)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (visMode === 'bars') {
+      const barWidth = (canvas.width / 32) - 2;
+      let x = 0;
+      for (let i = 0; i < 32; i++) {
+        let barHeight = (freqArray[i] / 255) * canvas.height;
+        ctx.fillStyle = targetColor;
+        ctx.shadowBlur = 8; ctx.shadowColor = targetColor;
+        ctx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
+        x += barWidth + 2;
+      }
+    } else if (visMode === 'storm') {
+      let radius = (getAvg(freqArray, 0, 50) / 255) * 110 + 25;
+      ctx.save();
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.rotate(Date.now() * 0.002);
+      ctx.strokeStyle = targetColor; ctx.lineWidth = 4;
+      ctx.shadowBlur = 18; ctx.shadowColor = targetColor;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        let angle = (i * Math.PI) / 4;
+        let dist = radius + Math.sin(Date.now() * 0.01 + i) * 12;
+        if (i === 0) ctx.moveTo(Math.cos(angle) * dist, Math.sin(angle) * dist);
+        else ctx.lineTo(Math.cos(angle) * dist, Math.sin(angle) * dist);
+      }
+      ctx.closePath(); ctx.stroke(); ctx.restore();
+    }
+    requestAnimationFrame(renderLoop);
+  }
+
+  function getAvg(arr, start, end) {
+    let sum = 0;
+    for(let i=start; i<=end; i++) sum += arr[i] || 0;
+    return sum / (end - start + 1);
+  }
+</script>
+</body>
+</html>
