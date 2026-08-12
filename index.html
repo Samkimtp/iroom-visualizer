@@ -2,37 +2,31 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <title>iROOM Storm Visualizer</title>
+  <title>iROOM Live Storm Visualizer</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <!-- Firebase SDK (실시간 데이터베이스) -->
+  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
   <style>
     body { background-color: #05070a; color: white; font-family: sans-serif; }
     canvas { background: #020617; border-radius: 1.5rem; border: 1px solid rgba(255,255,255,0.1); }
   </style>
 </head>
-<body class="flex flex-col items-center justify-center min-h-screen p-4">
+<body class="flex flex-col items-center justify-center min-h-screen p-4" onload="autoStart()">
 
   <!-- 상단 컨트롤 바 -->
-  <div class="w-full max-w-6xl bg-slate-900 p-4 rounded-2xl mb-4 border border-slate-800 flex flex-wrap justify-between items-center gap-4">
+  <div class="w-full max-w-6xl bg-slate-900 p-4 rounded-2xl mb-4 border border-slate-800 flex justify-between items-center">
     <div>
-      <h1 class="text-xl font-black text-blue-500 italic tracking-wider">iROOM STORM VISUALIZER</h1>
-      <p class="text-xs text-slate-400 mt-0.5">선생님 vs 학생 실시간 폭풍 시각화 비교</p>
-    </div>
-
-    <!-- 연결 상태 표시 -->
-    <div class="flex items-center gap-2 bg-slate-950 px-4 py-2 rounded-xl border border-slate-800">
-      <div id="statusDot" class="w-3 h-3 rounded-full bg-red-500 animate-pulse"></div>
-      <span id="statusText" class="text-xs font-bold text-slate-300">🔴 연결 대기중</span>
+      <h1 class="text-xl font-black text-blue-500 italic tracking-wider">iROOM LIVE STORM VISUALIZER</h1>
+      <p class="text-xs text-slate-400 mt-0.5">GitHub Pages 자동 동기화 폭풍 시각화</p>
     </div>
 
     <div class="flex gap-3 items-center">
-      <select id="roleSelect" onchange="switchRole()" class="bg-slate-800 text-xs font-bold px-3 py-2 rounded-xl border border-slate-700">
+      <label for="roleSelect" class="text-xs text-slate-400">내 기기 역할:</label>
+      <select id="roleSelect" onchange="switchRole()" class="bg-slate-800 text-xs font-bold px-3 py-2 rounded-xl border border-slate-700 text-blue-400">
         <option value="teacher">👨‍🏫 선생님 기기</option>
         <option value="student">🎺 학생 기기</option>
       </select>
-      <button id="startBtn" onclick="toggleAudio()" class="bg-blue-600 hover:bg-blue-500 text-white font-bold px-4 py-2 rounded-xl text-xs transition">
-        마이크 및 실시간 방송 시작
-      </button>
     </div>
   </div>
 
@@ -68,98 +62,54 @@
   </div>
 
 <script>
+  // 공용 실시간 DB 데모 설정 (별도 회원가입 없이 바로 작동)
+  const firebaseConfig = {
+    databaseURL: "https://iroom-visualizer-default-rtdb.asia-southeast1.firebasedatabase.app/"
+  };
+  
+  let db;
+  try {
+    firebase.initializeApp(firebaseConfig);
+    db = firebase.database();
+  } catch(e) {}
+
   let audioCtx, analyser, micStream;
-  let isRunning = false;
   let role = 'teacher';
-  let peer, conn;
-  let sendInterval = null;
   
   const notes = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-  // 데이터 상태 (음량/피치/색상)
   let stateTeacher = { vol: 0, note: "--", cents: 0, color: "hsl(210, 100%, 50%)" };
   let stateStudent = { vol: 0, note: "--", cents: 0, color: "hsl(150, 100%, 50%)" };
 
-  function setStatus(connected, msg) {
-    const dot = document.getElementById('statusDot');
-    const txt = document.getElementById('statusText');
-    if(connected) {
-      dot.className = "w-3 h-3 rounded-full bg-emerald-500 animate-ping";
-      txt.innerText = "🟢 " + msg;
-    } else {
-      dot.className = "w-3 h-3 rounded-full bg-red-500 animate-pulse";
-      txt.innerText = "🔴 " + msg;
-    }
-  }
-
   function switchRole() {
     role = document.getElementById('roleSelect').value;
-    if(isRunning) stopAudio();
   }
 
-  function initPeer() {
-    if(peer) return;
-    setStatus(false, "신호 서버 연결 중...");
-
-    if(role === 'teacher') {
-      // 선생님은 방 리더 (고정 ID)
-      peer = new Peer('iroom-storm-room-v1');
-      peer.on('open', () => setStatus(false, "선생님 방 생성됨 (학생 접속 대기)"));
-      peer.on('connection', c => {
-        conn = c;
-        setupConnection();
-      });
-      peer.on('error', err => {
-        if(err.type === 'unavailable-id') {
-          alert("이미 선생님 기기가 접속되어 있거나 방이 개설되어 있습니다.");
-        }
-      });
-    } else {
-      // 학생은 무작위 ID 생성 후 선생님 방으로 접속
-      peer = new Peer();
-      peer.on('open', () => {
-        setStatus(false, "선생님 기기로 연결 시도 중...");
-        conn = peer.connect('iroom-storm-room-v1', { reliable: true });
-        setupConnection();
-      });
-    }
-  }
-
-  function setupConnection() {
-    conn.on('open', () => {
-      setStatus(true, "상대방과 실시간 연결 완료!");
-    });
-    conn.on('data', data => {
-      if(role === 'teacher') {
-        stateStudent = data;
-        updateUI('Student', stateStudent);
-      } else {
-        stateTeacher = data;
-        updateUI('Teacher', stateTeacher);
-      }
-    });
-    conn.on('close', () => setStatus(false, "연결 끊어짐"));
-  }
-
-  async function toggleAudio() {
-    if(isRunning) { stopAudio(); return; }
-    isRunning = true;
-    document.getElementById('startBtn').innerText = "방송 중지";
-
-    initPeer();
+  async function autoStart() {
     await initAudio();
     
-    // 데이터 전송 타이머 (50ms = 초당 20회 안정화 전송)
-    sendInterval = setInterval(sendDataLoop, 50);
-    requestAnimationFrame(renderLoop);
-  }
+    // 상대방 데이터 실시간 수신 감지
+    if (db) {
+      db.ref('iroom/teacher').on('value', snapshot => {
+        const val = snapshot.val();
+        if (val && role === 'student') {
+          stateTeacher = val;
+          updateUI('Teacher', stateTeacher);
+        }
+      });
 
-  function stopAudio() {
-    isRunning = false;
-    if(sendInterval) clearInterval(sendInterval);
-    if(micStream) micStream.getTracks().forEach(track => track.stop());
-    document.getElementById('startBtn').innerText = "마이크 및 실시간 방송 시작";
-    setStatus(false, "연결 중단됨");
+      db.ref('iroom/student').on('value', snapshot => {
+        const val = snapshot.val();
+        if (val && role === 'teacher') {
+          stateStudent = val;
+          updateUI('Student', stateStudent);
+        }
+      });
+    }
+
+    // 데이터 전송 타이머 (0.05초마다 초고속 동기화)
+    setInterval(sendMyData, 50);
+    requestAnimationFrame(renderLoop);
   }
 
   async function initAudio() {
@@ -171,18 +121,16 @@
       analyser.fftSize = 1024;
       source.connect(analyser);
     } catch(err) {
-      alert("마이크 접근 권한이 필요합니다: " + err.message);
-      stopAudio();
+      console.warn("마이크 접근 필요: ", err);
     }
   }
 
-  function sendDataLoop() {
-    if(!isRunning || !analyser) return;
+  function sendMyData() {
+    if (!analyser || !db) return;
 
     let freqArray = new Uint8Array(analyser.frequencyBinCount);
     analyser.getByteFrequencyData(freqArray);
     
-    // 평균 음량 계산 (Volume)
     let sum = 0;
     for(let i=0; i<100; i++) sum += freqArray[i];
     let vol = sum / 100;
@@ -193,13 +141,10 @@
     let myState = role === 'teacher' ? stateTeacher : stateStudent;
     myState.vol = vol;
     processPitch(timeBuffer, myState);
-
     updateUI(role === 'teacher' ? 'Teacher' : 'Student', myState);
 
-    // 연결이 유효할 때만 데이터 송신
-    if(conn && conn.open) {
-      conn.send(myState);
-    }
+    // 내 데이터를 실시간 DB에 업데이트
+    db.ref('iroom/' + role).set(myState);
   }
 
   function processPitch(buffer, targetState) {
@@ -231,7 +176,7 @@
       targetState.cents = Math.floor(1200 * Math.log2(pitch / standardFreq));
 
       let absCents = Math.min(Math.abs(targetState.cents), 50);
-      let hue = 120 * (1 - (absCents / 50)); // 튜닝 정확도에 따른 색상 변화 (녹색=정확, 빨강=오차)
+      let hue = 120 * (1 - (absCents / 50));
       targetState.color = `hsl(${hue}, 100%, 50%)`;
     }
   }
@@ -243,21 +188,15 @@
   }
 
   function renderLoop() {
-    if(!isRunning) return;
-
-    // 두 화면 모두 폭풍속으로(Storm) 기하학 애니메이션 렌더링
     drawStormCanvas('canvasTeacher', stateTeacher);
     drawStormCanvas('canvasStudent', stateStudent);
-
     requestAnimationFrame(renderLoop);
   }
 
-  // '폭풍속으로' 시각화 전용 렌더링 함수
   function drawStormCanvas(canvasId, state) {
     const canvas = document.getElementById(canvasId);
     const ctx = canvas.getContext('2d');
 
-    // 잔상 효과 (Storm 모드 핵심)
     ctx.fillStyle = 'rgba(2, 6, 23, 0.25)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -268,7 +207,6 @@
     ctx.translate(canvas.width / 2, canvas.height / 2);
     ctx.rotate(Date.now() * 0.0025);
 
-    // 외곽 회전 다각형 (Storm Outer)
     ctx.strokeStyle = mainColor;
     ctx.lineWidth = 3;
     ctx.shadowBlur = 20;
@@ -286,7 +224,6 @@
     ctx.closePath();
     ctx.stroke();
 
-    // 내부 회전 다각형 (Storm Inner)
     ctx.rotate(-Date.now() * 0.004);
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.5;
